@@ -1,0 +1,172 @@
+32 bit Synchronous FIFO with 8 DEPTH
+`timescale 1ns / 1ps
+
+// ============== 32-bit, depth-8 Dual-Port SRAM =================
+module Dual_port_sram #(
+  parameter DATA_WIDTH = 32,
+  parameter ADDR_WIDTH = 3,   // log2(8) = 3
+  parameter DEPTH      = 8
+)(
+  input                       clk,
+  input                       ena,
+  input                       enb,
+  input                       wea,
+  input  [ADDR_WIDTH-1:0]     addra,
+  input  [ADDR_WIDTH-1:0]     addrb,
+  input  [DATA_WIDTH-1:0]     dia,
+  output reg [DATA_WIDTH-1:0] dob
+);
+  reg [DATA_WIDTH-1:0] ram [0:DEPTH-1];
+
+  // Port A (write)
+  always @(posedge clk) begin
+    if (ena && wea)
+      ram[addra] <= dia;
+  end
+
+  // Port B (read)
+  always @(posedge clk) begin
+    if (enb)
+      dob <= ram[addrb];
+  end
+endmodule
+
+// ===================== 32-bit, depth-8 FIFO =====================
+module sync_fifo #(
+  parameter FIFO_DEPTH = 8,
+  parameter FIFO_WIDTH = 32,
+  parameter PTR_WIDTH  = 3     // log2(8) = 3
+)(
+  input                    clk,
+  input                    rst_n,
+  input                    fifo_rden,
+  input                    fifo_wren,
+  output [FIFO_WIDTH-1:0]  rdata,
+  input  [FIFO_WIDTH-1:0]  wdata,
+  output                   fifo_full,
+  output                   fifo_empty
+);
+  reg [PTR_WIDTH:0]   fifo_entry; // can count 0..8
+  reg [PTR_WIDTH-1:0] wr_ptr, rd_ptr;
+
+  // Write pointer
+  always @ (posedge clk or negedge rst_n) begin
+    if (~rst_n)
+      wr_ptr <= 'd0;
+    else if (fifo_wren && !fifo_full) begin
+      if (wr_ptr == FIFO_DEPTH-1)
+        wr_ptr <= 'd0;
+      else
+        wr_ptr <= wr_ptr + 1'b1;
+    end
+  end
+
+  // Read pointer  
+  always @ (posedge clk or negedge rst_n) begin
+    if (~rst_n)
+      rd_ptr <= 'd0;
+    else if (fifo_rden && !fifo_empty) begin
+      if (rd_ptr == FIFO_DEPTH-1)
+        rd_ptr <= 'd0;
+      else
+        rd_ptr <= rd_ptr + 1'b1;
+    end
+  end
+
+  // Entry counter
+  always @ (posedge clk or negedge rst_n) begin
+    if (~rst_n)
+      fifo_entry <= 'd0;
+    else if (fifo_rden && fifo_wren) // simultaneous read & write
+      fifo_entry <= fifo_entry;
+    else if (fifo_wren && !fifo_full)
+      fifo_entry <= fifo_entry + 1'b1;
+    else if (fifo_rden && !fifo_empty)
+      fifo_entry <= fifo_entry - 1'b1;
+  end
+
+  assign fifo_full  = (fifo_entry == FIFO_DEPTH);
+  assign fifo_empty = (fifo_entry == 'd0);
+
+
+  Dual_port_sram #(
+    .DATA_WIDTH(FIFO_WIDTH),
+    .ADDR_WIDTH(PTR_WIDTH),
+    .DEPTH(FIFO_DEPTH)
+  ) u_dpram_ins (
+    .clk  (clk),
+    .ena  (fifo_wren && !fifo_full),
+    .enb  (fifo_rden && !fifo_empty),
+    .wea  (fifo_wren && !fifo_full),
+    .addra(wr_ptr),
+    .addrb(rd_ptr),
+    .dia  (wdata),
+    .dob  (rdata)
+  );
+endmodule
+
+// ============================ Testbench ============================
+`timescale 1ns / 1ps
+module sync_fifo_tb;
+  reg               clk, rst_n;
+  reg  [31:0]       fifo_wdata;   // 32-bit
+  wire [31:0]       fifo_rdata;   // 32-bit
+  integer           i, j;
+  wire              full, empty;
+  reg               fifo_wren_tb, fifo_rden_tb;
+
+  sync_fifo #(
+    .FIFO_DEPTH(8),
+    .FIFO_WIDTH(32),
+    .PTR_WIDTH(3)
+  ) u_sync_fifo_ex (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .fifo_rden  (fifo_rden_tb),
+    .fifo_wren  (fifo_wren_tb),
+    .rdata      (fifo_rdata),
+    .wdata      (fifo_wdata),
+    .fifo_full  (full),
+    .fifo_empty (empty)
+  );
+
+  initial clk = 0;
+  always #10 clk = ~clk; // 50 MHz
+
+  initial begin
+    fifo_rden_tb = 1'b0;
+    fifo_wren_tb = 1'b0;
+    i           = 0;
+    fifo_wdata  = 32'd0;
+    rst_n       = 1'b0;
+    #100 rst_n  = 1'b1;
+    #1;
+
+    // Write 8 entries (0..7)
+    for (i = 0; i < 8; i = i + 1) begin
+      fifo_wren_tb = 1'b1;
+      fifo_wdata   = i[31:0];
+      #20;
+      fifo_wren_tb = 1'b0;
+      #20;
+    end
+  end
+
+  initial begin
+    
+    #450;
+    for (j = 0; j < 8; j = j + 1) begin   
+      fifo_rden_tb = 1'b1;
+      #20;
+      fifo_rden_tb = 1'b0;
+      #20;
+    end
+    #200;
+    $finish;
+  end
+
+  initial begin
+    $dumpfile("wave_dumpfile.vcd");
+    $dumpvars;
+  end
+endmodule
